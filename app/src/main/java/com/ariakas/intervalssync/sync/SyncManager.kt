@@ -1,0 +1,10 @@
+package com.ariakas.intervalssync.sync
+import com.ariakas.intervalssync.model.*
+import com.ariakas.intervalssync.network.*
+import com.ariakas.intervalssync.storage.SyncStore
+import java.time.LocalDate
+class SyncManager(private val keys:Keys,private val store:SyncStore,private val log:(String)->Unit){
+ fun run():Pair<Totals,Totals>{val end=LocalDate.now();val start=end.minusDays(keys.days.toLong()-1);val intervals=IntervalsApi(keys.intervals);val runalyze=RunalyzeApi(keys.runalyze);val strava=StravaApi(keys);val activities=intervals.activities(start,end);val at=Totals();val token=strava.accessToken();activities.forEachIndexed{i,a->log("Actividad ${i+1}/${activities.size}...");val file=try{intervals.activityFile(a.id)}catch(e:Exception){at.errors++;log(diag(a.id,"Intervals activity file",e,null));return@forEachIndexed};for(dest in listOf("strava","runalyze")){val key="activity|$dest|${a.id}";if(store.isDone(key)){at.skipped++;continue};try{if(dest=="strava")strava.upload(token,file,a.name)else runalyze.uploadActivity(file,a.name);store.markDone(key);at.sent++}catch(e:Exception){at.errors++;log(diag(a.id,dest,e,"FIT binary (${file.size} bytes)"))}}}
+  val arr=intervals.wellness(start,end);val jobs=(0 until arr.length()).flatMap{i->arr.optJSONObject(i)?.let{WellnessMapper.map(it)}?:emptyList()};val ht=Totals();jobs.forEachIndexed{i,j->log("Salud ${i+1}/${jobs.size}...");val key="health|${j.date}|${j.endpoint}";if(store.isDone(key)){ht.skipped++;return@forEachIndexed};try{val duplicate=runalyze.postHealth(j.endpoint,j.payload);store.markDone(key);if(duplicate)ht.skipped++ else ht.sent++}catch(e:Exception){ht.errors++;log(diag(j.date,j.endpoint,e,j.payload))}};return at to ht}
+ private fun diag(date:String,endpoint:String,e:Exception,payload:String?):String=when(e){is HttpFailure->"❌ $date | $endpoint | HTTP ${e.code} | ${e.response.take(500)} | Payload: ${payload?:e.payload.orEmpty()}";else->"❌ $date | $endpoint | ${e.javaClass.simpleName}: ${e.message} | Payload: ${payload.orEmpty()}"}
+}
